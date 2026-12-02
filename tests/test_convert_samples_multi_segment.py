@@ -392,6 +392,52 @@ def test_aborted_no_grad_sample_passes_convert_samples():
 
 
 @pytest.mark.parametrize("failed_first", [False, True])
+@pytest.mark.parametrize("failed_response_length", [0, 2])
+def test_convert_samples_aligns_local_logprobs_with_failed_samples(
+    failed_first, failed_response_length
+):
+    live = _real_seg(ptid="live", mask=[1, 0, 1], index=0)
+    live.rollout_log_probs = [-0.4, 0.0, -0.9]
+    failed = SampleLike(
+        index=1,
+        tokens=[0] * (failed_response_length + 1),
+        response_length=failed_response_length,
+    )
+    mark_aborted_no_grad(failed, session_id="failed", instance_id="prompt-0")
+    samples = [failed, live] if failed_first else [live, failed]
+
+    train_data = cs.convert_samples_to_train_data(_prompt_equal_args(), samples)
+
+    live_index = 1 if failed_first else 0
+    failed_index = 1 - live_index
+    assert train_data["rollout_log_probs"][live_index] == [-0.4, 0.0, -0.9]
+    assert train_data["loss_masks"][live_index] == [1, 0, 1]
+    assert train_data["rollout_log_probs"][failed_index] == [0.0] * failed_response_length
+    assert train_data["loss_masks"][failed_index] == [0] * failed_response_length
+
+
+def test_convert_samples_omits_local_logprobs_when_only_failed_sample_has_them():
+    live = _real_seg(ptid="live", mask=[1, 1], index=0)
+    failed = _failed_seg(ptid="failed", instance_id="prompt-0", index=1)
+    failed.rollout_log_probs = []
+
+    train_data = cs.convert_samples_to_train_data(_prompt_equal_args(), [failed, live])
+
+    assert "rollout_log_probs" not in train_data
+
+
+@pytest.mark.parametrize("log_probs", [None, [-0.5]])
+def test_convert_samples_rejects_incomplete_local_logprobs_for_live_samples(log_probs):
+    incomplete = _real_seg(ptid="incomplete", mask=[1, 1], index=0)
+    incomplete.rollout_log_probs = log_probs
+    complete = _real_seg(ptid="complete", mask=[1, 1], index=1)
+    complete.rollout_log_probs = [-0.5, -0.6]
+
+    with pytest.raises(ValueError, match="sample 0 needs 2 rollout log probabilities"):
+        cs.convert_samples_to_train_data(_prompt_equal_args(), [incomplete, complete])
+
+
+@pytest.mark.parametrize("failed_first", [False, True])
 def test_convert_samples_fills_r3_for_failed_no_grad_sample(failed_first):
     args = _prompt_equal_args(gbs=4)
     args.use_rollout_routing_replay = True

@@ -198,13 +198,22 @@ def convert_samples_to_train_data(args: Any, samples: list) -> dict:
         ]
 
     # Add rollout log probabilities for off-policy correction
-    if (
-        "full_logprobs" not in tq_remote_fields
-        and samples[0].rollout_log_probs is not None
+    if "full_logprobs" not in tq_remote_fields and any(
+        not sample.remove_sample and sample.rollout_log_probs is not None
+        for sample in samples
     ):
-        train_data["rollout_log_probs"] = [
-            sample.rollout_log_probs for sample in samples
-        ]
+        rollout_log_probs = []
+        for sample in samples:
+            log_probs = sample.rollout_log_probs
+            if log_probs is None or len(log_probs) != sample.response_length:
+                if not sample.remove_sample:
+                    raise ValueError(
+                        f"sample {sample.index} needs {sample.response_length} "
+                        "rollout log probabilities"
+                    )
+                log_probs = [0.0] * sample.response_length
+            rollout_log_probs.append(log_probs)
+        train_data["rollout_log_probs"] = rollout_log_probs
 
     if (
         getattr(args, "use_rollout_routing_replay", False)
