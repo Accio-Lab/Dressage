@@ -511,6 +511,34 @@ async def _run_client_call_agent_reuses_turn_id(monkeypatch: pytest.MonkeyPatch)
     await http_client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_client_call_agent_times_out_during_long_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DRESSAGE_BLACKBOX_AGENT_CALL_MODE", "async")
+    monkeypatch.setenv("DRESSAGE_BLACKBOX_AGENT_POLL_WAIT_SEC", "30")
+    monkeypatch.setenv("DRESSAGE_BLACKBOX_AGENT_POLL_TOTAL_TIMEOUT_SEC", "0.05")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(202, json={"status": "queued"})
+        assert request.url.path == "/v1/sessions/sess-1/turns/turn-1"
+        await asyncio.sleep(0.25)
+        return httpx.Response(200, json={"status": "committed", "state": "active"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = BlackboxServerClient(client=http_client)
+        endpoint = SandboxEndpoint(url="http://sandbox.test", headers={})
+        with pytest.raises(TimeoutError, match="total timeout.*sess-1.*turn-1"):
+            await client.call_agent(
+                endpoint,
+                trajectory_id="traj-1",
+                session_id="sess-1",
+                messages=[{"role": "user", "content": "hi"}],
+                turn_id="turn-1",
+            )
+
+
 def test_client_call_agent_sync_mode_via_env(monkeypatch: pytest.MonkeyPatch):
     asyncio.run(_run_client_call_agent_sync_mode(monkeypatch))
 
