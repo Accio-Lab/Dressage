@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-import time
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -132,13 +133,27 @@ class BlackboxServerClient:
             return submit_response.json()
         submit_data = submit_response.json()
         idempotent_replay = bool(submit_data.get("idempotent_replay", False))
-        return await self._poll_turn(
+        total_timeout = _env_float(
+            "DRESSAGE_BLACKBOX_AGENT_POLL_TOTAL_TIMEOUT_SEC", 0.0, min_value=0.0
+        )
+        deadline = monotonic() + total_timeout if total_timeout > 0 else None
+        poll = self._poll_turn(
             endpoint,
             trajectory_id=trajectory_id,
             session_id=session_id,
             turn_id=turn_id,
             idempotent_replay=idempotent_replay,
+            deadline=deadline,
         )
+        if deadline is not None:
+            try:
+                return await asyncio.wait_for(poll, timeout=total_timeout)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"blackbox turn poll exceeded total timeout for "
+                    f"session_id={session_id} turn_id={turn_id}"
+                ) from exc
+        return await poll
 
     @staticmethod
     def _resolve_call_mode() -> str:
@@ -164,21 +179,13 @@ class BlackboxServerClient:
         session_id: str,
         turn_id: str,
         idempotent_replay: bool,
+        deadline: float | None,
     ) -> dict[str, Any]:
         poll_wait = _env_float(
             "DRESSAGE_BLACKBOX_AGENT_POLL_WAIT_SEC", 30.0, min_value=0.0
         )
-        total_timeout = _env_float(
-            "DRESSAGE_BLACKBOX_AGENT_POLL_TOTAL_TIMEOUT_SEC", 0.0, min_value=0.0
-        )
-        deadline = time.monotonic() + total_timeout if total_timeout > 0 else None
         url = f"{endpoint.url.rstrip('/')}/v1/sessions/{session_id}/turns/{turn_id}"
         while True:
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"blackbox turn poll exceeded total timeout for "
-                    f"session_id={session_id} turn_id={turn_id}"
-                )
             response = await self._get_turn_with_retry(
                 url,
                 params={"wait": poll_wait},
@@ -187,6 +194,9 @@ class BlackboxServerClient:
                 headers=endpoint.headers,
             )
             data = response.json()
+            # An immediately resolved await may not let the event-loop timer run.
+            if deadline is not None and monotonic() >= deadline:
+                raise TimeoutError
             status = str(data.get("status") or "")
             if status == _TURN_COMMITTED:
                 return self._committed_call_payload(data, idempotent_replay=idempotent_replay)
