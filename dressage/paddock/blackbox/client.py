@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -135,14 +136,16 @@ class BlackboxServerClient:
         total_timeout = _env_float(
             "DRESSAGE_BLACKBOX_AGENT_POLL_TOTAL_TIMEOUT_SEC", 0.0, min_value=0.0
         )
+        deadline = monotonic() + total_timeout if total_timeout > 0 else None
         poll = self._poll_turn(
             endpoint,
             trajectory_id=trajectory_id,
             session_id=session_id,
             turn_id=turn_id,
             idempotent_replay=idempotent_replay,
+            deadline=deadline,
         )
-        if total_timeout > 0:
+        if deadline is not None:
             try:
                 return await asyncio.wait_for(poll, timeout=total_timeout)
             except asyncio.TimeoutError as exc:
@@ -176,6 +179,7 @@ class BlackboxServerClient:
         session_id: str,
         turn_id: str,
         idempotent_replay: bool,
+        deadline: float | None,
     ) -> dict[str, Any]:
         poll_wait = _env_float(
             "DRESSAGE_BLACKBOX_AGENT_POLL_WAIT_SEC", 30.0, min_value=0.0
@@ -190,6 +194,9 @@ class BlackboxServerClient:
                 headers=endpoint.headers,
             )
             data = response.json()
+            # An immediately resolved await may not let the event-loop timer run.
+            if deadline is not None and monotonic() >= deadline:
+                raise TimeoutError
             status = str(data.get("status") or "")
             if status == _TURN_COMMITTED:
                 return self._committed_call_payload(data, idempotent_replay=idempotent_replay)
