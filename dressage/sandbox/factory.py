@@ -7,7 +7,7 @@ import os
 from dressage.config import sandbox_provider
 from dressage.sandbox.provider import SandboxProvider
 
-_PUBLIC_PROVIDERS = {"e2b", "local_bwrap"}
+_PUBLIC_PROVIDERS = {"e2b", "floo", "local_bwrap"}
 
 
 def create_sandbox_provider_from_env(provider_name: str | None = None) -> SandboxProvider:
@@ -22,6 +22,10 @@ def create_sandbox_provider_from_env(provider_name: str | None = None) -> Sandbo
         from dressage.sandbox.remote.e2b import E2BSandboxProvider
 
         return E2BSandboxProvider()
+    if name == "floo":
+        from dressage.sandbox.remote.floo import FlooSandboxProvider
+
+        return FlooSandboxProvider()
     if name == "local_bwrap":
         from dressage.sandbox.local.bwrap import LocalBwrapSandboxProvider
 

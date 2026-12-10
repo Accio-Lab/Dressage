@@ -300,6 +300,60 @@ DRESSAGE_E2B_TIMEOUT_SEC=3600
 - **Quick start** — no bubblewrap installation or kernel configuration needed
 - **Template versioning** — pin sandbox environments for reproducibility
 
+## ☁️ Floo (`floo`)
+
+Remote sandboxes from [Floo](https://getfloo.com). Floo runs isolated code-execution sandboxes through its API: a sandbox's files live in a workspace, and a micro-VM attaches only while a command runs. Sandboxes are created through the `floo-sandbox` Python SDK, whose API mirrors Modal's Python SDK (`App.lookup`, `Sandbox.create`, `Sandbox.exec`, `Sandbox.filesystem`, `Sandbox.tunnels`).
+
+### How It Works
+
+```text
+Rollout
+    │
+    ├── create(SandboxSpec)
+    │       ├── Floo API → create sandbox on a Floo app (default image, or a registry image)
+    │       ├── Service ports are declared as encrypted_ports at create time
+    │       ├── Optionally run metadata/env_args sandbox_cmd
+    │       ├── Resolve requested SandboxSpec.services with tunnels()
+    │       └── Return SandboxLease with endpoint/capability info
+    │
+    ├── (rollout uses the sandbox — same as local)
+    │
+    └── terminate(lease)
+            ├── Floo API → terminate sandbox
+            └── Resources freed immediately
+```
+
+Unlike E2B, no pre-built template is required: `sample.metadata["sandbox_image"]` or `DRESSAGE_SANDBOX_DEFAULT_IMAGE` names a container registry image, and when it is unset the provider uses the SDK's default Debian image. For blackbox mode the image must already contain a reachable BlackboxServer on the requested port, or `metadata["sandbox_cmd"]` / `env_args["sandbox_cmd"]` must start it after creation. Public URLs only exist for ports declared as services at create time, because Floo assigns each declared port a public HTTPS tunnel when the sandbox is created.
+
+<details>
+<summary><b> Configuration</b></summary>
+<br>
+
+```bash
+DRESSAGE_SANDBOX_PROVIDER=floo
+
+# Floo API key (required; DRESSAGE_FLOO_API_KEY, or the generic FLOO_KEY)
+DRESSAGE_FLOO_API_KEY=<your Floo API key>
+
+# Optional: Floo app that owns the sandboxes, and the sandbox timeout
+DRESSAGE_FLOO_APP_NAME=dressage
+DRESSAGE_FLOO_TIMEOUT_SEC=3600
+
+# Optional: container registry image to create sandboxes from
+# (defaults to the floo-sandbox SDK's Debian image)
+DRESSAGE_SANDBOX_DEFAULT_IMAGE=<registry image>
+```
+
+Install the SDK with `pip install floo-sandbox`. Floo offers a 7-day free trial.
+
+</details>
+
+### When to Use Floo
+
+- **No local GPU infrastructure** — sandboxes run in Floo's cloud
+- **Elastic scaling** — spin up/down sandboxes on demand
+- **Quick start** — no template build step; the default image works out of the box
+
 ## 📊 Runtime Matrix
 
 This matrix shows all valid combinations of paddock mode, sandbox provider, and pool mode:
@@ -308,8 +362,10 @@ This matrix shows all valid combinations of paddock mode, sandbox provider, and 
  | :---: | :---: | :---: | :--- | :--- | 
  | blackbox | `local_bwrap` | `blackbox` | BlackboxServer HTTP endpoint | Full local development setup | 
  | blackbox | `e2b` | — | BlackboxServer in E2B template | Cloud-native scaling | 
+ | blackbox | `floo` | — | BlackboxServer in Floo image | Cloud-native scaling | 
  | whitebox | `local_bwrap` | `command_only` | Shell commands + file I/O | Local tool execution | 
  | whitebox | `e2b` | — | Shell commands + file I/O via E2B API | Cloud tool execution | 
+ | whitebox | `floo` | — | Shell commands + file I/O via Floo API | Cloud tool execution | 
 
 > [!CAUTION]
 > **Mismatch detection**: The factory validates that paddock mode and pool mode are compatible at startup. Using a blackbox paddock with a `command_only` pool (or vice versa) raises a clear `ValueError` before any sandbox lease is created. This prevents silent failures where the agent would start but fail on the first tool call.
